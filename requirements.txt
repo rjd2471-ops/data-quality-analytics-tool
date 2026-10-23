@@ -1,6 +1,16 @@
-streamlit
-pandas
-numpy
-matplotlib
-openpyxl
-xlrd
+# Core application
+streamlit==1.65.0
+
+# Data processing
+pandas==2.3.3
+numpy==2.3.4
+
+# Data visualization
+matplotlib==3.10.7
+
+# Excel file support
+openpyxl==3.1.5
+xlrd==2.0.2
+
+# XML security
+defusedxml==0.7.1
