@@ -1,4 +1,4 @@
-
+import matplotlib.pyplot as plt 
 import streamlit as st
 import data_loader as dl
 import data_profiling as dp
@@ -8,69 +8,230 @@ import Dataanalyser as da
 import data_visulazer as dv
 import pandas as pd
 import io
+from pathlib import Path
 
-st.set_page_config(layout="wide")
+def show_welcome_screen():
+
+    st.subheader("👋 Welcome!")
+
+    st.write(
+        "Upload your dataset to get started with "
+        "data profiling, quality checking, cleaning, "
+        "statistical analysis and visualization."
+    )
+
+    st.info(
+        "Choose a CSV, TSV or Excel file from the sidebar "
+        "to begin working with your data."
+    )
+
+    st.markdown("### What you can do with this tool")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        st.write("🔍 **Inspect Data**")
+        st.write("Explore rows, columns and missing values.")
+
+        st.write("🧹 **Clean Data**")
+        st.write("Apply different data cleaning operations.")
+
+    with col2:
+
+        st.write("🛡️ **Check Quality**")
+        st.write("Identify data quality issues.")
+
+        st.write("📊 **Analyze Data**")
+        st.write("Generate statistics and visualizations.")
+
+@st.cache_data(show_spinner=False)
+def to_excel_bytes(data):
+    excel_buffer = io.BytesIO()
+    
+    with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+        data.to_excel(writer, index=False, sheet_name="Cleaned Data")
+    
+    excel_data = excel_buffer.getvalue()
+    return excel_data
+
+def show_table(data):
+    st.dataframe(data,use_container_width=True,hide_index=True)
+
+#cleaning options dictionary.
+cleaning_options = {
+            "Remove duplicates": "remove_duplicates",
+            "Remove missing values": "remove_missing_values",
+            "Trim whitespace": "trim_whitespace",
+            "Standardize categories": "standardize_categories",
+            "Standardize column names": "standardize_column_names"
+        }
+
+def apply_cleaning():
+    chosen = st.session_state.get("selected_actions", [])
+
+    if not chosen:
+        st.session_state.flash = ("warning","Select at least one cleaning operation first.")
+        return
+
+    choices = {
+        code: (label in chosen)
+        for label, code in cleaning_options.items()
+    }
+
+    cleaner = dc.DataCleaner(st.session_state.cleaned_df)
+
+    new_df, new_log = cleaner.user_control_actions(choices)
+
+    if new_df.empty:
+        st.session_state.flash = ("error","These operations would remove every row, so nothing was changed.")
+        return
+
+    st.session_state.cleaned_df = new_df
+    st.session_state.cleaning_log.extend(new_log)
+
+    st.session_state.flash = ("success","Cleaning applied successfully.")
+
+def reset_cleaning():
+    st.session_state.cleaned_df = st.session_state.original_df.copy()
+    st.session_state.cleaning_log = []
+    st.session_state.flash = ("info","Data reset to the original uploaded version.")
+
+@st.cache_data(show_spinner=False)
+def run_quality_check(df):
+    dq_checker = dqc.Data_quality_Checker(df)
+    quality = dq_checker.detect_all_issues()
+    return quality
+
+@st.cache_data(show_spinner=False)
+def run_analysis(data):
+    try:
+        analyser = da.Dataanalyser(data)
+        results = analyser.analyze()
+        return results
+    except Exception as e:
+        return {"error": str(e)}
+
+SEVERITY_PENALTY = {"high": 15,"medium": 7,"low": 3}
+
+def health_score(issues):
+    penalty = sum(SEVERITY_PENALTY.get(issue["severity"], 0)for issue in issues)
+    return max(0, 100 - penalty)
+
+def summarize(data):
+    profile = dp.profiling(data)
+
+    try:
+        issues = run_quality_check(data)
+        error = None
+    except Exception as exc:
+        issues, error = [], str(exc)
+
+    missing = int(sum(profile["missing_values"].values()))
+
+    return {
+        "profile": profile,
+        "issues": issues,
+        "error": error,
+        "rows": profile["num_rows"],
+        "cols": profile["num_columns"],
+        "missing": missing,
+        "duplicates": int(profile["duplicate_rows"]),
+        "score": health_score(issues) if error is None else None
+    }
+
+st.set_page_config(page_title="Data Quality & Analytics Tool",page_icon="📊",layout="wide")
+
 st.title("📊 Data Quality & Analytics Tool")
 
-st.write(
-    "Upload your data, explore its profile, find quality issues, "
-    "clean it, analyze it, and visualize insights.")
+st.write("Upload your data, explore its profile, find quality issues, "
+         "clean it, analyze it, and visualize insights.")
 
 
 st.sidebar.subheader("📁 Upload Data")
-st.sidebar.write("Supported formats: CSV, Excel")
+st.sidebar.caption("Supported: CSV, TSV, TXT, Excel (.xlsx, .xlsm, .xls)")
+SUPPORTED_TYPES = ["csv", "tsv", "txt", "xlsx", "xlsm", "xls"]
+file = st.sidebar.file_uploader("Choose a file",type=SUPPORTED_TYPES)
+st.caption("Upload → Inspect → Clean → Analyze → Visualize → Export")
 
-file = st.sidebar.file_uploader(
-    "Choose a file",
-    type=["csv", "xlsx"])
+def kpi(column, label, value, delta=None, delta_color="normal", tip=None):
+    with column:
+        with st.container(border=True):
+            st.metric(label, value, delta=delta, delta_color=delta_color, help=tip)
+
+if file is None:
+    show_welcome_screen()
+    st.stop()
 
 
-if file is not None:
-#------------------------------------------------------------------------------------------------
-# 1. Data loading
-    df, metadata = dl.load_file(file)
+tab_overview, tab_quality, tab_cleaning, tab_analysis, tab_visual, tab_export = st.tabs(
+    ["🏠 Overview", "🔍 Quality", "🧹 Cleaning", "📈 Analysis", "🎨 Visualize", "📤 Export"]
+)
+# 1. Data loading*===================================================================================
+
+file_id = (file.name, file.size)
+
+if st.session_state.get("loaded_file_id") != file_id:
+    try:
+        df, metadata = dl.load_file(file)
+    except dl.DataLoadError as e:
+        st.error(str(e))
+        st.stop()
 
     if df.empty:
-        st.error("The uploaded dataset is empty. ""Please upload a dataset containing rows and columns.")
-        st.stop() 
+        st.error("The uploaded dataset is empty. Please upload a dataset containing rows and columns.")
+        st.stop()
 
-    file_id = (file.name, file.size)
+    st.session_state.loaded_file_id = file_id
+    st.session_state.original_df = df
+    st.session_state.metadata = metadata
+    st.session_state.cleaned_df = df.copy()
+    st.session_state.cleaning_log = []
+    st.session_state.selected_actions = []
 
-    if st.session_state.get("loaded_file_id") != file_id:
-        st.session_state.loaded_file_id = file_id
-        st.session_state.cleaned_df = df.copy()
-        st.session_state.cleaning_log = []
+df = st.session_state.original_df
+metadata = st.session_state.metadata
+cleaned_df = st.session_state.cleaned_df
+before = summarize(df)
+now = summarize(cleaned_df)
 
-    cleaned_df = st.session_state.cleaned_df
+if now["score"] is not None:
+    st.sidebar.metric("Data Health Score", f"{now['score']}/100")
+    st.sidebar.progress(now["score"] / 100)
+else:
+    st.sidebar.warning("Data health score unavailable.")
+
+with tab_overview:
     st.subheader("Data Overview")
 
     preview_col, metadata_col = st.columns([3, 2])
 
     with preview_col:
         st.caption("First 5 rows")
-        st.dataframe(df.head(), use_container_width=True)
+        show_table(df.head())
 
     with metadata_col:
         st.caption("File Metadata")
 
         metadata_df = pd.DataFrame(list(metadata.items()),columns=["Property", "Value"])
 
-        st.dataframe(metadata_df,hide_index=True,use_container_width=True)
+        show_table(metadata_df)
 #-----------------------------------------------------------------------------------------------
-    
+
 
 #-----------------------------------------------------------------------------------------------
 # 2. Data Profiling
+with tab_overview:
     st.subheader("Data Profiling")
     profile = dp.profiling(df)
 
     # Summary metrics
     col1, col2, col3, col4 = st.columns(4)
 
-    col1.metric("Total Rows", profile["num_rows"])
-    col2.metric("Total Columns", profile["num_columns"])
-    col3.metric("Duplicate Rows", profile["duplicate_rows"])
-    col4.metric("Memory (MB)", round(profile["memory_usage"], 2))
+    kpi(col1, "Total Rows", profile["num_rows"])
+    kpi(col2, "Total Columns", profile["num_columns"])
+    kpi(col3, "Duplicate Rows", profile["duplicate_rows"])
+    kpi(col4, "Memory (MB)", round(profile["memory_usage"], 2))
 
     # Missing-value summary
     total_missing = sum(profile["missing_values"].values())
@@ -79,12 +240,12 @@ if file is not None:
 
     col5, col6, col7, col8 = st.columns(4)
 
-    col5.metric("Missing Cells", total_missing)
-    col6.metric("Missing Cells (%)", f"{missing_percentage:.2f}%")
-    col7.metric("Duplicate Rows (%)",f"{profile['duplicate_percentage']:.2f}%")
-    
+    kpi(col5, "Missing Cells", total_missing)
+    kpi(col6, "Missing Cells (%)", f"{missing_percentage:.2f}%")
+    kpi(col7, "Duplicate Rows (%)", f"{profile['duplicate_percentage']:.2f}%")
+
     columns_with_missing = sum(count > 0 for count in profile["missing_values"].values())
-    col8.metric("Columns with Missing Values", columns_with_missing)
+    kpi(col8, "Columns with Missing Values", columns_with_missing)
 
     # Column-level profiling table
     st.subheader("Column Details")
@@ -96,21 +257,22 @@ if file is not None:
         "Unique Values": profile["unique_values"]
     })
 
-    st.dataframe(column_details, use_container_width=True)
+    show_table(column_details)
 
     # Summary statistics
     st.subheader("Summary Statistics")
 
     summary_df = pd.DataFrame(profile["summary_statistics"])
-    st.dataframe(summary_df, use_container_width=True)
+    show_table(summary_df)
 #----------------------------------------------------------------------------------
 
 
 #---------------------------------------------------------------------------------
-# 3. Data quality checking
+# 3. Data quality checking =================================================================================
+with tab_quality:
     st.subheader("Data Quality Issues")
-    dq_checker = dqc.Data_quality_Checker(df)
-    quality = dq_checker.detect_all_issues()
+    
+    quality = run_quality_check(cleaned_df)
 
     # Calculate issue counts
     total_issues = len(quality)
@@ -121,10 +283,10 @@ if file is not None:
     # Display summary metrics
     col1, col2, col3, col4 = st.columns(4)
 
-    col1.metric("Total Issues", total_issues)
-    col2.metric("High Severity", high_count)
-    col3.metric("Medium Severity", medium_count)
-    col4.metric("Low Severity", low_count)
+    kpi(col1, "Total Issues", total_issues)
+    kpi(col2, "High Severity", high_count)
+    kpi(col3, "Medium Severity", medium_count)
+    kpi(col4, "Low Severity", low_count)
 
     
     # Display detailed issues
@@ -145,7 +307,7 @@ if file is not None:
         # Format percentage values
         quality_df["Affected (%)"] = quality_df["Affected (%)"].map(lambda value: f"{value:.2f}%")
 
-        st.dataframe(quality_df,hide_index=True,use_container_width=True)
+        show_table(quality_df)
     else:
         st.success("No data quality issues detected.")
 
@@ -153,113 +315,203 @@ if file is not None:
 
 
 #--------------------------------------------------------------------------------
-# 4. Data cleaning
+# 4. Data cleaning =================================================================================
+with tab_cleaning:
     st.subheader("Data Cleaning")
+    c1, c2, c3, c4, c5 = st.columns(5)
 
-    cleaning_options = {
-        "Remove duplicates": "remove_duplicates",
-        "Remove missing values": "remove_missing_values",
-        "Trim whitespace": "trim_whitespace",
-        "Standardize categories": "standardize_categories",
-        "Standardize column names": "standardize_column_names"
-    }
+    kpi(c1,"Missing cells",f"{now['missing']:,}",delta=int(now["missing"] - before["missing"]),delta_color="inverse")
 
-    selected_actions = st.multiselect(
-        "Choose cleaning operations",
-        options=list(cleaning_options.keys())
+    kpi(c2,"Duplicate rows",f"{now['duplicates']:,}",delta=int(now["duplicates"] - before["duplicates"]),delta_color="inverse")
+
+    kpi(
+        c3,
+        "Total rows",
+        f"{now['rows']:,}",
+        delta=int(now["rows"] - before["rows"]),
+        delta_color="off"
     )
 
-    if st.button("Apply cleaning"):
+    kpi(
+        c4,
+        "Total columns",
+        f"{now['cols']:,}",
+        delta=int(now["cols"] - before["cols"]),
+        delta_color="off"
+    )
 
-        choices = {
-            action: action in [
-                cleaning_options[label]
-                for label in selected_actions
-            ]
-            for action in cleaning_options.values()
-        }
+    if now["score"] is not None and before["score"] is not None:
+        kpi(
+            c5,
+            "Health score",
+            f"{now['score']}/100",
+            delta=now["score"] - before["score"]
+        )
+    else:
+        kpi(c5, "Health score", "Unavailable")
 
-        cleaner = dc.DataCleaner(st.session_state.cleaned_df)
+    flash = st.session_state.pop("flash", None)
 
-        cleaned_df, cleaning_log = cleaner.user_control_actions(choices)
+    if flash:
+        level, message = flash
+        getattr(st, level)(message)
 
-        st.session_state.cleaned_df = cleaned_df
-        st.session_state.cleaning_log = cleaning_log
+    st.multiselect("Choose cleaning operations",options=list(cleaning_options.keys()),key="selected_actions")
+
+    b1, b2 = st.columns(2)
+
+    b1.button("✅ Apply cleaning",on_click=apply_cleaning,type="primary")
+
+    b2.button("↩️ Reset to original",on_click=reset_cleaning)
 
     cleaned_df = st.session_state.cleaned_df
     cleaning_log = st.session_state.cleaning_log
 
     st.subheader("Cleaned Data")
-    st.dataframe(cleaned_df,hide_index= True,use_container_width= True)
+
+    show_table(cleaned_df)
 
     st.subheader("Cleaning Log")
 
     if cleaning_log:
-        st.dataframe(cleaning_log,hide_index= True, use_container_width= True)
+        show_table(cleaning_log)
     else:
-        st.info("No cleaning actions were selected.")
+        st.info("No cleaning actions have been performed yet.")
 #-----------------------------------------------------------------------------       
 
 
 #-----------------------------------------------------------------------------
-# 5. Statistical analysis
+# 5. Statistical analysis=================================================================================
+with tab_analysis:
     st.subheader("Statistical Analysis")
+    
+    results = run_analysis(cleaned_df)
+    if "error" in results:
+        st.error(f"Error during analysis: {results['error']}")
 
-    analyser = da.Dataanalyser(cleaned_df)
-    results = analyser.analyze()
-
-    numerical_results = results["numerical_statistics"]
-    categorical_results = results["categorical_statistics"]
-
-    st.write("Numerical Statistics")
-    if numerical_results:
-        st.dataframe(numerical_results)
     else:
-        st.info("No numerical columns found.")
+        numerical_results = results["numerical_statistics"]
+        categorical_results = results["categorical_statistics"]
 
-    st.write("Categorical Statistics")
-    if categorical_results:
-        st.dataframe(categorical_results)
-    else:
-        st.info("No categorical columns found.")
+        st.write("Numerical Statistics")
+        if numerical_results:
+            show_table(numerical_results)
+        else:
+            st.info("No numerical columns found.")
+
+        st.write("Categorical Statistics")
+        if categorical_results:
+            show_table(categorical_results)
+        else:
+            st.info("No categorical columns found.")
 
 
     
-    # Data visualization
-    import matplotlib.pyplot as plt
+    # Data visualization================================================================================
 
-    visual = dv.Visualizer(cleaned_df)
+# 5. Data Visualization
+
+with tab_visual:
 
     st.subheader("Data Visualizer")
 
-    # Select the column to visualize
-    selected_column = st.selectbox(
-        "Select a column",
-        cleaned_df.columns.tolist()
-    )
+    # Step 1: Separate numerical and categorical columns
 
-    # Select the type of chart
-    chart_type = st.selectbox(
-        "Select chart type",
-        ["Histogram", "Box Plot", "Bar Chart", "Missing Values Heatmap"]
-    )
+    numeric_cols = cleaned_df.select_dtypes(include="number").columns.tolist()
 
-    if st.button("Generate Chart"):
-        try:
-            if chart_type == "Histogram":
-                fig = visual.plot_numeric_distributions(selected_column)
+    text_cols = cleaned_df.select_dtypes(include=["object", "category", "string"]).columns.tolist()
 
-            elif chart_type == "Box Plot":
-                fig = visual.plot_numeric_boxplot(selected_column)
+    # Step 2: Divide the interface into two columns
 
-            elif chart_type == "Bar Chart":
-                fig = visual.plot_categorical_bar(selected_column)
+    control_col, chart_col = st.columns([1, 2])
+
+    with control_col:
+
+        # Step 3: Select chart type
+
+        chart_type = st.radio("Select Chart Type",["Histogram","Box Plot","Bar Chart","Missing Values Heatmap"])
+
+        selected_column = None
+        top_n = None
+
+        # Step 4: Select a suitable column
+
+        if chart_type in ["Histogram", "Box Plot"]:
+
+            if numeric_cols:
+                selected_column = st.selectbox("Select Numerical Column",numeric_cols)
 
             else:
+                st.warning("No numerical columns available.")
+
+        elif chart_type == "Bar Chart":
+
+            if text_cols:
+                selected_column = st.selectbox("Select Categorical Column",text_cols)
+                counts = cleaned_df[selected_column].value_counts()
+
+                if not counts.empty:
+                    top_n = st.slider("Number of Categories",min_value=1,max_value=len(counts),value=min(10, len(counts)))
+
+                else:
+                    st.warning("No valid categorical values found.")
+
+            else:
+
+                st.warning("No categorical columns available.")
+
+    # Step 5: Generate chart on the right
+
+    with chart_col:
+
+        try:
+            fig = None
+            if chart_type == "Histogram" and selected_column:
+
+                visual = dv.Visualizer(cleaned_df)
+                fig = visual.plot_numeric_distributions(selected_column)
+
+            elif chart_type == "Box Plot" and selected_column:
+                visual = dv.Visualizer(cleaned_df)
+                fig = visual.plot_numeric_boxplot(selected_column)
+
+            elif (chart_type == "Bar Chart"and selected_column
+                and top_n is not None
+            ):
+
+                # Create a temporary copy
+
+                chart_df = cleaned_df.copy()
+                counts = chart_df[selected_column].value_counts()
+                # Identify top N categories
+
+                top_categories = counts.head(top_n).index
+
+                # Group remaining categories into Other
+
+                chart_df[selected_column] = (
+                    chart_df[selected_column]
+                    .astype("object")
+                    .where(
+                        chart_df[selected_column].isna()
+                        | chart_df[selected_column].isin(top_categories),
+                        "Other"))
+
+                visual = dv.Visualizer(chart_df)
+
+                fig = visual.plot_categorical_bar(selected_column)
+
+            elif chart_type == "Missing Values Heatmap":
+
+                visual = dv.Visualizer(cleaned_df)
+
                 fig = visual.plot_missing_values_heatmap()
 
-            st.pyplot(fig)
-            plt.close(fig)
+            # Display chart
+            if fig is not None:
+                st.pyplot(fig,use_container_width=True)
+
+                plt.close(fig)
 
         except (ValueError, TypeError) as error:
             st.warning(str(error))
@@ -268,7 +520,7 @@ if file is not None:
 
 #----------------------------------------------------------------------------------
 # Data export
-
+with tab_export:
     st.subheader("Export Cleaned Data")
 
     # Option 1: Export as CSV
@@ -277,93 +529,30 @@ if file is not None:
     st.download_button(
         label="Download Cleaned CSV",
         data=csv_data,
-        file_name="cleaned_data.csv",
+        file_name=f"{Path(file.name).stem}_cleaned.csv",
         mime="text/csv")
     
 
     # Option 2: Export as Excel
-    excel_buffer = io.BytesIO()
-
-    with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
-        cleaned_df.to_excel(writer, index=False, sheet_name="Cleaned Data")
-
-    excel_data = excel_buffer.getvalue()
+    
 
     st.download_button(
         label="Download Cleaned Excel",
-        data=excel_data,
-        file_name="cleaned_data.xlsx",
+        data=to_excel_bytes(cleaned_df),
+        file_name=f"{Path(file.name).stem}_cleaned.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    
 
+    cleaning_log_df = pd.DataFrame(st.session_state.cleaning_log)
 
+# option 3: Export cleaning log if available
+    if not cleaning_log_df.empty:
 
+        st.download_button(
+            label="Download Cleaning Log",
+            data=cleaning_log_df.to_csv(index=False),
+            file_name=f"{Path(file.name).stem}_cleaning_log.csv",
+            mime="text/csv"
+        )
 
-
-
-
-
-
-
-
-
-
-
-
-# """
-# Python File Handling — Short Notes
-
-# 1. Basic Concepts
-
-# - I/O: Input/Output — reading data into a program and writing/sending data out.
-# - Disk: Permanent storage for files (SSD/HDD).
-# - RAM: Temporary working memory used by running programs.
-# - Bits/Bytes: Basic units of computer data; 1 byte = 8 bits.
-# - Buffer: Temporary memory area that holds data during transfer or processing.
-
-# 2. File Handling
-
-# - "open(file, 'r')" — read.
-# - "open(file, 'w')" — write; clears existing content first.
-# - "open(file, 'a')" — append; preserves existing content and writes at the end.
-# - "f.tell()" — current file position.
-# - "f.seek(n)" — move file position.
-# - EOF: End of file; no more data is available to read.
-# - "with open(...)" — automatically closes the file when the block ends.
-
-# 3. Text vs Bytes
-
-# - Text ("str"): Human-readable characters.
-# - Bytes ("bytes"): Encoded data used for storage and transfer.
-# - "text.encode('utf-8')" → text to bytes.
-# - "data.decode('utf-8')" → bytes to text.
-# - Binary files must be interpreted according to their file format; not all bytes are text.
-
-# 4. CSV vs Excel
-
-# - CSV: Plain-text tabular data; simple and lightweight.
-# - Excel (".xlsx"): Structured workbook; supports multiple sheets, formatting and formulas.
-# - Renaming ".csv" to ".xlsx" does not convert the file format.
-
-# 5. DataFrame → Download
-
-# - DataFrame: Tabular data structure in RAM.
-# - Serialization: Converting in-memory data into a file format.
-# - "df.to_csv(index=False)" → CSV text.
-# - ".encode('utf-8')" → CSV text to bytes.
-# - "df.to_excel(...)" → creates Excel-format output using an Excel-writing engine.
-# - "BytesIO()" → in-memory binary buffer; does not automatically create a disk file.
-# - "buffer.getvalue()" → retrieves bytes from the buffer.
-# - "st.download_button()" → sends the file data to the user's browser for downloading.
-
-# 6. Project Workflow
-
-# DataFrame → CSV/Excel serialization → file bytes → browser → user downloads file.
-
-# Remember:
-
-# - CSV can be generated directly as a string, then encoded into bytes.
-# - Excel needs a workbook writer; "BytesIO" can hold its output in memory.
-# - Downloading does not require permanently saving the file on the server.
-# - A buffer uses RAM; it does not automatically improve speed or reduce memory usage
-# """
+    else:
+        st.info("No cleaning operations have been performed yet.")
